@@ -74,6 +74,13 @@ def livestream(started: bool, params: Params, CP: car.CarParams) -> bool:
 def use_copyparty(started, params, CP: car.CarParams) -> bool:
   return bool(params.get_bool("EnableCopyparty"))
 
+def use_webhud(started, params, CP: car.CarParams) -> bool:
+  return bool(params.get_bool("EnableWebHud"))
+
+def webhud_video(started, params, CP: car.CarParams) -> bool:
+  # the HUD's camera view is open (sunnypilot/webhud/video.py): the livestream encoder, onroad too
+  return bool(params.get_bool("WebHudVideo")) and use_webhud(started, params, CP)
+
 def sunnylink_ready_shim(started, params, CP: car.CarParams) -> bool:
   """Shim for sunnylink_ready to match the process manager signature."""
   return sunnylink_ready(params)
@@ -114,10 +121,10 @@ procs = [
 
   NativeProcess("loggerd", "openpilot/system/loggerd", ["./loggerd"], logging),
   NativeProcess("encoderd", "openpilot/system/loggerd", ["./encoderd"], only_onroad),
-  NativeProcess("stream_encoderd", "openpilot/system/loggerd", ["./encoderd", "--stream"], or_(livestream, notcar)),
+  NativeProcess("stream_encoderd", "openpilot/system/loggerd", ["./encoderd", "--stream"], or_(or_(livestream, notcar), webhud_video)),
   PythonProcess("logmessaged", "openpilot.system.logmessaged", always_run),
 
-  NativeProcess("camerad", "openpilot/system/camerad", ["./camerad"], or_(driverview, livestream), enabled=not WEBCAM),
+  NativeProcess("camerad", "openpilot/system/camerad", ["./camerad"], or_(or_(driverview, livestream), webhud_video), enabled=not WEBCAM),
   PythonProcess("webcamerad", "openpilot.system.camerad.webcam.camerad", driverview, enabled=WEBCAM),
   PythonProcess("proclogd", "openpilot.system.proclogd", only_onroad, enabled=platform.system() != "Darwin"),
   PythonProcess("journald", "openpilot.system.journald", only_onroad, platform.system() != "Darwin"),
@@ -183,6 +190,12 @@ procs += [
   PythonProcess("mapd_manager", "openpilot.sunnypilot.mapd.mapd_manager", always_run),
 
   PythonProcess("gps_fuser", "openpilot.sunnypilot.selfdrive.locationd.gps_fuser", only_onroad),
+
+  # web HUD for an in-car browser (http://sunnypilot.local:8088)
+  PythonProcess("webhud", "openpilot.sunnypilot.webhud.server", use_webhud),
+  # Fisker remote-control daemon — tiny HTTP server on 0.0.0.0:8899 for the phone webapp. Scoped to iscar; the carcontroller
+  # is the only consumer of its output. Its Params keys are CLEAR_ON_MANAGER_START, so there's no persistence risk.
+  PythonProcess("remote_control_server", "openpilot.sunnypilot.selfdrive.remote_control.remote_control_server", iscar),
 ]
 
 if os.path.exists("../../sunnypilot/sunnylink/uploader.py"):

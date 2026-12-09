@@ -170,6 +170,7 @@ inline static std::unordered_map<std::string, ParamKeyAttributes> keys = {
     {"DevUIInfo", {PERSISTENT | BACKUP, INT, "0"}},
     {"EnableCopyparty", {PERSISTENT | BACKUP, BOOL}},
     {"EnableGithubRunner", {PERSISTENT | BACKUP, BOOL}},
+    {"EnableWebHud", {PERSISTENT | BACKUP, BOOL, "1"}},
     {"GreenLightAlert", {PERSISTENT | BACKUP, BOOL, "0"}},
     {"HasAcceptedTermsSP", {PERSISTENT, STRING, "0"}},
     {"HideVEgoUI", {PERSISTENT | BACKUP, BOOL, "0"}},
@@ -199,6 +200,7 @@ inline static std::unordered_map<std::string, ParamKeyAttributes> keys = {
     {"ShowTurnSignals", {PERSISTENT | BACKUP, BOOL, "0"}},
     {"StandstillTimer", {PERSISTENT | BACKUP, BOOL, "0"}},
     {"TrueVEgoUI", {PERSISTENT | BACKUP, BOOL, "0"}},
+    {"WebHudVideo", {CLEAR_ON_MANAGER_START, BOOL}},  // the web HUD's camera view is open: run the livestream encoder
 
     // MADS params
     {"Mads", {PERSISTENT | BACKUP, BOOL, "1"}},
@@ -238,6 +240,31 @@ inline static std::unordered_map<std::string, ParamKeyAttributes> keys = {
     {"BackupManager_RestoreVersion", {PERSISTENT, STRING}},
 
     // sunnypilot car specific params
+    {"FiskerACCAutoSpeed", {PERSISTENT | BACKUP, BOOL, "1"}},
+    {"FiskerACCTerrain", {PERSISTENT | BACKUP, BOOL, "0"}},
+    {"FiskerAdasAuto", {PERSISTENT | BACKUP, BOOL, "1"}},  // the three ADASIS META settings below follow the GPS country
+    {"FiskerAdasAutoCountry", {PERSISTENT, STRING}},  // the country FiskerAdasAuto went by at the last car start
+    {"FiskerBasicCruise", {PERSISTENT | BACKUP, BOOL, "0"}},  // VCU basic cruise engages too (no ACC coded)
+    {"FiskerCanOverrides", {PERSISTENT | BACKUP, JSON}},  // edited from the web HUD, applied live by card
+    {"FiskerCountryCode", {PERSISTENT | BACKUP, INT, "0"}},  // ADASIS META country to the ADAS; 0 = the ICC's
+    {"FiskerLateralType", {PERSISTENT | BACKUP, BOOL, "0"}},
+    // Not PERSISTENT: carstate writes this on RiBtnEast/RiBtnNorth edges, and it's reset
+    // to False each ignition cycle so a fresh drive always starts in the safer "ACC-only"
+    // state. mads.block_unified_engagement_mode reads it to decide whether UEM should
+    // engage lateral alongside the cruise→Active transition on fisker.
+    {"FiskerMadsArmed", {CLEAR_ON_MANAGER_START, BOOL, "0"}},
+    {"FiskerOverrideTorque", {PERSISTENT | BACKUP, FLOAT, "2.0"}},  // driver-takeover torque (Nm), live; 6.5 = the EPS's own
+    {"FiskerSpeedLimitUnit", {PERSISTENT | BACKUP, INT, "0"}},  // sign unit to the ADAS: 0 dash, 1 mph, 2 km/h, 3 the ICC's
+    {"FiskerStopAssist", {PERSISTENT | BACKUP, BOOL, "0"}},  // lower the car's own ACC request for a stop the model predicts
+    {"FiskerStopAssistTest", {CLEAR_ON_MANAGER_START, BOOL, "0"}},  // stop assist: fixed -1 m/s2 pulse after each ACC engage
+    {"FiskerTrafficSide", {PERSISTENT | BACKUP, INT, "0"}},  // traffic side to the ADAS: 0 the ICC's, 1 left, 2 right
+    // Fisker remote-control (phone-over-wifi) params. All CLEAR_ON_MANAGER_START
+    // so a fresh boot always comes up with the app disabled and no stale angle.
+    // Written by openpilot/sunnypilot/selfdrive/remote_control/remote_control_server.py;
+    // read by opendbc fisker carcontroller each tick.
+    {"RemoteControlEnabled", {CLEAR_ON_MANAGER_START, BOOL, "0"}},
+    {"RemoteSteerAngle", {CLEAR_ON_MANAGER_START, STRING, "0"}},
+    {"RemoteSteerLastUpdate", {CLEAR_ON_MANAGER_START, STRING, "0"}},
     {"HyundaiLongitudinalTuning", {PERSISTENT | BACKUP, INT, "0"}},
     {"SubaruStopAndGo", {PERSISTENT | BACKUP, BOOL, "0"}},
     {"SubaruStopAndGoManualParkingBrake", {PERSISTENT | BACKUP, BOOL, "0"}},
@@ -257,6 +284,10 @@ inline static std::unordered_map<std::string, ParamKeyAttributes> keys = {
     {"LaneTurnDesire", {PERSISTENT | BACKUP, BOOL, "0"}},
     {"LaneTurnValue", {PERSISTENT | BACKUP, FLOAT, "19.0"}},
     {"Blendful", {PERSISTENT | BACKUP, BOOL, "0"}},
+    // route turns (route_turn.py), in m from the turn point: ask to signal, start turning, keep turning past it
+    {"RouteTurnPromptDistance", {PERSISTENT | BACKUP, FLOAT, "150.0"}},
+    {"RouteTurnStartDistance", {PERSISTENT | BACKUP, FLOAT, "30.0"}},
+    {"RouteTurnEndDistance", {PERSISTENT | BACKUP, FLOAT, "15.0"}},
     {"PlanplusControl", {PERSISTENT | BACKUP, FLOAT, "1.0"}},
 
     // mapd

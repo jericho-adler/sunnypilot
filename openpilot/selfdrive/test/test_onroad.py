@@ -78,6 +78,7 @@ PROCS = {
   "openpilot.system.qcomgpsd.qcomgpsd": 1.0,
   "openpilot.system.ubloxd.ubloxd": 2.0,
   "openpilot.system.ubloxd.pigeond": 5.0,
+  "openpilot.sunnypilot.webhud.server": 1.0,  # idles until a browser connects (Fisker only)
 }
 
 TIMINGS = {

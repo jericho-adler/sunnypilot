@@ -47,6 +47,12 @@ class ModularAssistiveDrivingSystem:
         self.allow_always = True
     if self.CP.brand == "tesla":
       self.allow_always = True
+    # Fisker Ocean intentionally keeps allow_always=False: openpilot must stay completely
+    # inert until cruise is at least in Standby (cc_state=2, driven by RiBtnNorth). At
+    # cc_state=0/1 (Off/Init) cruiseState.available is False and the lkas-button gate on
+    # line 174 rejects the engage attempt, matching the port's contract: "nothing works
+    # unless cruise is at least Standby". Once at Standby, RiBtnSouth engages MADS as
+    # expected without needing full cruise activation.
 
     if self.CP.brand in MADS_NO_ACC_MAIN_BUTTON:
       self.no_main_cruise = True
@@ -56,10 +62,15 @@ class ModularAssistiveDrivingSystem:
     self.main_enabled_toggle = self.params.get_bool("MadsMainCruiseAllowed")
     self.steering_mode_on_brake = read_steering_mode_param(self.CP, self.CP_SP, self.params)
     self.unified_engagement_mode = self.params.get_bool("MadsUnifiedEngagementMode")
+    # Fisker-specific per-cruise-main-button MADS arming (see fisker.carstate). False
+    # means "ACC-only" (RiBtnNorth engaged cruise), True means "ACC + MADS" (RiBtnEast).
+    # The param is written by carstate on button edges + reset to False on ignition.
+    self.fisker_mads_armed = self.params.get_bool("FiskerMadsArmed")
 
   def read_params(self):
     self.main_enabled_toggle = self.params.get_bool("MadsMainCruiseAllowed")
     self.unified_engagement_mode = self.params.get_bool("MadsUnifiedEngagementMode")
+    self.fisker_mads_armed = self.params.get_bool("FiskerMadsArmed")
 
   def pedal_pressed_non_gas_pressed(self, CS: structs.CarState) -> bool:
     # ignore `pedalPressed` events caused by gas presses
@@ -81,6 +92,19 @@ class ModularAssistiveDrivingSystem:
     # UEM disabled
     if not self.unified_engagement_mode:
       return True
+
+    # Fisker per-button MADS arming: on this port cruise can be engaged from either
+    # MFS_RiBtnNorth (ACC only) or MFS_RiBtnEast (ACC + lateral). carstate tracks the
+    # last-pressed main button and writes the FiskerMadsArmed param. Block UEM when the
+    # user hasn't armed lateral via East — defaults to "safer" after an ignition cycle.
+    # Read the param fresh here rather than relying on read_params(): that only runs every
+    # 100 ms, while ACC engages 60-100 ms after the East press, so the cached value is
+    # often still False and the engagement silently comes up ACC-only. carstate writes
+    # the param before publishing the carState that carries the enable, so this is current.
+    if self.CP.brand == "fisker":
+      self.fisker_mads_armed = self.params.get_bool("FiskerMadsArmed")
+      if not self.fisker_mads_armed:
+        return True
 
     if self.enabled:
       return True
@@ -178,6 +202,18 @@ class ModularAssistiveDrivingSystem:
           else:
             self.events_sp.add(EventNameSP.lkasDisable)
         else:
+          # Standard toggle behaviour on all brands including fisker. An earlier
+          # revision of this port disabled the engage path for fisker because
+          # standalone MADS from Standby hit an EPS authorisation issue; the port
+          # has since gained the ICC_0x52A byte-4 spoof (forces ICCACCSwt=1 so the
+          # ADAS module treats us as authorised), the "we are OEM" counter seeding
+          # on lat_engaged rising edge, and the EPS_DrvrIntvSteerWhlDetd override
+          # release — all three were among the suspects for the original failure.
+          # The MFS_RiBtnSouth long-press (short press is reserved for ACC follow-
+          # distance) now engages MADS standalone as expected on fisker. The gate
+          # `CS.cruiseState.available or self.allow_always` still enforces the
+          # port's contract that cruise be at least in Standby (RiBtnNorth pressed)
+          # before MADS can engage — allow_always stays False.
           self.events_sp.add(EventNameSP.lkasEnable)
 
     if not CS.cruiseState.available and not self.no_main_cruise:

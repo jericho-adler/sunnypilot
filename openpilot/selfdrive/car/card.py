@@ -20,10 +20,15 @@ from opendbc.car.car_helpers import get_car, interfaces
 from opendbc.car.interfaces import CarInterfaceBase, RadarInterfaceBase
 from openpilot.selfdrive.pandad import can_capnp_to_list, can_list_to_can_capnp
 from openpilot.selfdrive.car.cruise import VCruiseHelper
+from openpilot.selfdrive.car.secoc import configure_secoc_key
 from openpilot.selfdrive.car.helpers import convert_to_capnp
 
 from openpilot.sunnypilot.mads.helpers import set_alternative_experience, set_car_specific_params
 from openpilot.sunnypilot.selfdrive.car import interfaces as sunnypilot_interfaces
+from openpilot.sunnypilot.selfdrive.car.can_overrides import CanOverrides
+from openpilot.sunnypilot.selfdrive.car.fisker_takeover import takeover_torque
+from openpilot.sunnypilot.selfdrive.car.nav_route_turn import NavAppRouteTurn
+from openpilot.sunnypilot.selfdrive.controls.lib.route_turn import DEFAULT_LIMITS, route_turn_limits
 
 REPLAY = "REPLAY" in os.environ
 
@@ -71,7 +76,7 @@ class Car:
 
   def __init__(self, CI=None, RI=None) -> None:
     self.can_sock = messaging.sub_sock('can', timeout=20)
-    self.sm = messaging.SubMaster(['pandaStates', 'carControl', 'onroadEvents'] + ['carControlSP', 'longitudinalPlanSP'])
+    self.sm = messaging.SubMaster(['pandaStates', 'carControl', 'onroadEvents'] + ['carControlSP', 'longitudinalPlanSP', 'navRouteTurnSP'])
     self.pm = messaging.PubMaster(['sendcan', 'carState', 'carParams', 'carOutput', 'radarTracks'] + ['carParamsSP', 'carStateSP'])
 
     self.can_rcv_cum_timeout_counter = 0
@@ -79,7 +84,11 @@ class Car:
     self.CC_prev = car.CarControl.new_message()
     self.CS_prev = car.CarState.new_message()
     self.CS_SP_prev = custom.CarStateSP.new_message()
-    self.initialized_prev = False
+    # a nav app's next turn on the head unit (OceanScape), when the car's own navigation has none
+    self.nav_route_turn = NavAppRouteTurn()
+    self.route_turn_limits = DEFAULT_LIMITS
+    self.controls_ready = False
+    self.takeover_held = False
 
     self.last_actuators_output = structs.CarControl.Actuators()
 
@@ -136,26 +145,15 @@ class Car:
       safety_config.safetyModel = structs.CarParams.SafetyModel.noOutput
       self.CP.safetyConfigs = [safety_config]
 
-    if self.CP.secOcRequired:
-      # Copy user key if available
-      try:
-        with open("/cache/params/SecOCKey") as f:
-          user_key = f.readline().strip()
-          if len(user_key) == 32:
-            self.params.put("SecOCKey", user_key, block=True)
-      except Exception:
-        pass
+    # sunnypilot: CAN signal overrides (e.g. Fisker ICC settings relays), editable from the web HUD
+    self.can_overrides = None if self.CP.passive else CanOverrides.for_brand(self.CP.brand)
+    if self.can_overrides is not None:
+      self.can_overrides.poll(self.params)
 
-      secoc_key = self.params.get("SecOCKey")
-      if secoc_key is not None:
-        saved_secoc_key = bytes.fromhex(secoc_key.strip())
-        if len(saved_secoc_key) == 16:
-          self.CP.secOcKeyAvailable = True
-          self.CI.CS.secoc_key = saved_secoc_key
-          if controller_available:
-            self.CI.CC.secoc_key = saved_secoc_key
-        else:
-          cloudlog.warning("Saved SecOC key is invalid")
+    if self.CP.secOcRequired:
+      # Before the initial CarParams write: controls reads availability at startup.
+      # Panda remains in diagnostic safety until CI.init and ControlsReady below.
+      configure_secoc_key(self.CI, self.params, *self.can_callbacks, controller_available=controller_available, replay=REPLAY)
 
     # Write previous route's CarParams
     prev_cp = self.params.get("CarParamsPersistent")
@@ -198,6 +196,14 @@ class Car:
     RD: structs.RadarDataT | None = self.RI.update(can_list)
 
     self.sm.update(0)
+
+    if self.sm.frame % 500 == 0:
+      self.route_turn_limits = route_turn_limits(self.params)
+    nav_msg = self.sm['navRouteTurnSP'] if self.sm.updated['navRouteTurnSP'] else None
+    nav_turn = self.nav_route_turn.update(CS.vEgo, DT_CTRL, nav_msg, self.route_turn_limits)
+    if nav_turn is not None and CS_SP.routeTurn.direction == 'none':
+      CS_SP.routeTurn.direction, CS_SP.routeTurn.distance = nav_turn
+      CS_SP.routeTurn.fromNavApp = True
 
     can_rcv_valid = len(can_strs) > 0
 
@@ -261,17 +267,24 @@ class Car:
     cs_sp_send = messaging.new_message('carStateSP')
     cs_sp_send.valid = CS.canValid
     cs_sp_send.carStateSP = CS_SP
+    cs_sp_send.carStateSP.takeoverHeld = self.takeover_held
     self.pm.send('carStateSP', cs_sp_send)
 
   def controls_update(self, CS: car.CarState, CC: car.CarControl, CC_SP: custom.CarControlSP):
     """control update loop, driven by carControl"""
 
-    if not self.initialized_prev:
+    if not self.controls_ready:
+      # sunnypilot: the car port can keep the panda in pass-through (the car as stock) a while longer,
+      # e.g. Fisker until its ADAS has finished starting
+      self.takeover_held = not self.CI.ready_to_take_over(CS)
+      if self.takeover_held:
+        return
       # Initialize CarInterface, once controls are ready
       # TODO: this can make us miss at least a few cycles when doing an ECU knockout
       self.CI.init(self.CP, self.CP_SP, *self.can_callbacks)
       # signal pandad to switch to car safety mode
       self.params.put_bool("ControlsReady", True)
+      self.controls_ready = True
 
     if self.sm.all_alive(['carControl']):
       # send car controls over can
@@ -291,7 +304,6 @@ class Car:
     if not self.CP.passive and initialized:
       self.controls_update(CS, self.sm['carControl'], self.sm['carControlSP'])
 
-    self.initialized_prev = initialized
     self.CS_prev = CS
     self.CS_SP_prev = CS_SP
 
@@ -302,6 +314,10 @@ class Car:
 
       # sunnypilot
       self.v_cruise_helper.read_custom_set_speed_params()
+      if self.can_overrides is not None:
+        self.can_overrides.poll(self.params)
+      if self.CP.brand == "fisker":
+        self.CI.CS.override_torque = takeover_torque(self.params)
 
       time.sleep(0.1)
 
