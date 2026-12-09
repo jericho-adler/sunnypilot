@@ -74,8 +74,31 @@ def livestream(started: bool, params: Params, CP: car.CarParams) -> bool:
 def use_copyparty(started, params, CP: car.CarParams) -> bool:
   return bool(params.get_bool("EnableCopyparty"))
 
+_persisted_brand: str | None = None
+
+def last_car_brand(params: Params, CP: car.CarParams) -> str:
+  """The brand of the car onroad now or, offroad, of the last car this device drove (also after a reboot).
+  Moving the comma between cars reboots it, so this follows the car it is plugged into from that car's first drive."""
+  global _persisted_brand
+  if CP.brand:
+    return CP.brand
+  if _persisted_brand is None:
+    _persisted_brand = ""
+    try:
+      cp_bytes = params.get("CarParamsPersistent")
+      if cp_bytes:
+        with car.CarParams.from_bytes(cp_bytes) as cp:
+          _persisted_brand = cp.brand
+    except Exception:
+      pass
+  return _persisted_brand
+
 def use_webhud(started, params, CP: car.CarParams) -> bool:
-  return bool(params.get_bool("EnableWebHud"))
+  # reads the Fisker's buses and serves its head unit's browser, so it stays off in other cars
+  return last_car_brand(params, CP) == "fisker" and params.get_bool("EnableWebHud")
+
+def fisker_remote_control(started, params, CP: car.CarParams) -> bool:
+  return iscar(started, params, CP) and CP.brand == "fisker"
 
 def webhud_video(started, params, CP: car.CarParams) -> bool:
   # the HUD's camera view is open (sunnypilot/webhud/video.py): the livestream encoder, onroad too
@@ -191,11 +214,11 @@ procs += [
 
   PythonProcess("gps_fuser", "openpilot.sunnypilot.selfdrive.locationd.gps_fuser", only_onroad),
 
-  # web HUD for an in-car browser (http://sunnypilot.local:8088)
+  # Fisker Ocean only (see last_car_brand): web HUD for the head unit's browser (http://sunnypilot.local:8088)
   PythonProcess("webhud", "openpilot.sunnypilot.webhud.server", use_webhud),
-  # Fisker remote-control daemon — tiny HTTP server on 0.0.0.0:8899 for the phone webapp. Scoped to iscar; the carcontroller
-  # is the only consumer of its output. Its Params keys are CLEAR_ON_MANAGER_START, so there's no persistence risk.
-  PythonProcess("remote_control_server", "openpilot.sunnypilot.selfdrive.remote_control.remote_control_server", iscar),
+  # Fisker remote-control daemon, a tiny HTTP server on 0.0.0.0:8899 for the phone webapp. Only the Fisker
+  # carcontroller reads its output; its Params keys are CLEAR_ON_MANAGER_START, so nothing persists.
+  PythonProcess("remote_control_server", "openpilot.sunnypilot.selfdrive.remote_control.remote_control_server", fisker_remote_control),
 ]
 
 if os.path.exists("../../sunnypilot/sunnylink/uploader.py"):

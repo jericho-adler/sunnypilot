@@ -59,7 +59,7 @@ class ModularAssistiveDrivingSystem:
 
     # read params on init
     self.enabled_toggle = self.params.get_bool("Mads")
-    self.main_enabled_toggle = self.params.get_bool("MadsMainCruiseAllowed")
+    self.main_enabled_toggle = self._main_cruise_allowed()
     self.steering_mode_on_brake = read_steering_mode_param(self.CP, self.CP_SP, self.params)
     self.unified_engagement_mode = self.params.get_bool("MadsUnifiedEngagementMode")
     # Fisker-specific per-cruise-main-button MADS arming (see fisker.carstate). False
@@ -67,8 +67,16 @@ class ModularAssistiveDrivingSystem:
     # The param is written by carstate on button edges + reset to False on ignition.
     self.fisker_mads_armed = self.params.get_bool("FiskerMadsArmed")
 
+  def _main_cruise_allowed(self) -> bool:
+    # Fisker Ocean: RiBtnNorth is a 2-step ACC main button, its first press only puts cruise into Standby, so
+    # cruiseState.available going True must not engage MADS there. Ignored here rather than written to the
+    # param, so the setting is left as it was for the other car this device is moved to.
+    if self.CP.brand == "fisker":
+      return False
+    return self.params.get_bool("MadsMainCruiseAllowed")
+
   def read_params(self):
-    self.main_enabled_toggle = self.params.get_bool("MadsMainCruiseAllowed")
+    self.main_enabled_toggle = self._main_cruise_allowed()
     self.unified_engagement_mode = self.params.get_bool("MadsUnifiedEngagementMode")
     self.fisker_mads_armed = self.params.get_bool("FiskerMadsArmed")
 
@@ -202,11 +210,11 @@ class ModularAssistiveDrivingSystem:
           else:
             self.events_sp.add(EventNameSP.lkasDisable)
         else:
-          # Standard toggle behaviour on all brands including fisker. An earlier
+          # Standard toggle behavior on all brands including fisker. An earlier
           # revision of this port disabled the engage path for fisker because
-          # standalone MADS from Standby hit an EPS authorisation issue; the port
+          # standalone MADS from Standby hit an EPS authorization issue; the port
           # has since gained the ICC_0x52A byte-4 spoof (forces ICCACCSwt=1 so the
-          # ADAS module treats us as authorised), the "we are OEM" counter seeding
+          # ADAS module treats us as authorized), the "we are OEM" counter seeding
           # on lat_engaged rising edge, and the EPS_DrvrIntvSteerWhlDetd override
           # release — all three were among the suspects for the original failure.
           # The MFS_RiBtnSouth long-press (short press is reserved for ACC follow-
