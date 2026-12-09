@@ -1,5 +1,20 @@
 """Load or provision a SecOC key before card publishes its initial CarParams."""
+import re
+
 from opendbc.car.fisker.secoc_key import recover_secoc_key
+
+
+def normalize_secoc_key(text) -> str | None:
+  """The 16-byte key as 32 lowercase hex characters, or None. Takes it as people paste it: any case, with or without
+  0x, spaces, colons or dashes between the bytes."""
+  if isinstance(text, (bytes, bytearray)):
+    text = text.decode(errors="ignore")
+  if not isinstance(text, str):
+    return None
+  text = re.sub(r"[\s:\-]", "", text.strip())
+  if text[:2].lower() == "0x":
+    text = text[2:]
+  return text.lower() if re.fullmatch(r"[0-9a-fA-F]{32}", text) else None
 
 
 def configure_secoc_key(CI, params, can_recv, can_send, *, controller_available: bool, replay: bool):
@@ -14,12 +29,9 @@ def configure_secoc_key(CI, params, can_recv, can_send, *, controller_available:
   except OSError:
     pass
   for stored in stored_keys:
-    try:
-      key = bytes.fromhex(stored.strip()) if stored is not None else b""
-    except (ValueError, TypeError):
-      continue
-    if len(key) == 16:
-      saved_secoc_key = key
+    key_hex = normalize_secoc_key(stored)
+    if key_hex is not None:
+      saved_secoc_key = bytes.fromhex(key_hex)
       break
 
   if saved_secoc_key is None and CI.CP.brand == "fisker" and not CI.CP.passive and not replay:

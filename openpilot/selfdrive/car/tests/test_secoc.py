@@ -2,7 +2,7 @@ import unittest
 from types import SimpleNamespace
 from unittest.mock import Mock, mock_open, patch
 
-from openpilot.selfdrive.car.secoc import configure_secoc_key
+from openpilot.selfdrive.car.secoc import configure_secoc_key, normalize_secoc_key
 
 KEY = bytes(range(16))  # synthetic, never a vehicle key
 
@@ -55,6 +55,23 @@ class TestSecocStartup(unittest.TestCase):
     self.CI.CP.passive = False
     self.CI.CP.brand = 'toyota'
     self.configure().assert_not_called()
+
+  def test_typed_key_formats(self):
+    # a key entered by hand (Fisker settings, or written to the param over SSH) is taken as people paste it
+    for typed in (KEY.hex().upper(), "0x" + KEY.hex(), " ".join(f"{b:02x}" for b in KEY), ":".join(f"{b:02X}" for b in KEY),
+                  "-".join(f"{b:02x}" for b in KEY), KEY.hex() + "\n", KEY.hex().encode()):
+      with self.subTest(typed=typed):
+        self.assertEqual(normalize_secoc_key(typed), KEY.hex())
+        self.params.reset_mock()
+        self.params.get.return_value = typed
+        self.configure().assert_not_called()
+        self.assertEqual(self.CI.CS.secoc_key, KEY)
+        self.params.put.assert_called_once_with('SecOCKey', KEY.hex(), block=True)
+
+  def test_bad_typed_keys(self):
+    for typed in (None, "", "0x", KEY.hex()[:-1], KEY.hex() + "0", "g" * 32, "0x0x" + KEY.hex()[4:], 123):
+      with self.subTest(typed=typed):
+        self.assertIsNone(normalize_secoc_key(typed))
 
   def test_saved_key_without_controller(self):
     self.CI.CC = None
